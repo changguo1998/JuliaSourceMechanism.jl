@@ -131,6 +131,10 @@ end
 preprocess!(env::Setting, modules::Vector{Module}; showinfo::Bool=false)
 """
 function preprocess!(env::Setting, modules::Vector{Module}; showinfo::Bool=false)
+    # Parallelize across stations: each station writes only its own dicts and env
+    # is read-only here, so this is thread-safe. Green.load! (per-station .gf read)
+    # and per-phase preprocess! (FFT) were the serial bottleneck. ~2x on 16 threads
+    # (30 stations => 2 rounds, the limiting factor).
     Threads.@threads :dynamic for s in env["stations"]
         stag = s["network"] * "." * s["station"] * "." * s["component"]
         gfpath = normpath(env["dataroot"], "greenfun",

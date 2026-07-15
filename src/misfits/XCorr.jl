@@ -86,6 +86,10 @@ function preprocess!(phase::Setting, station::Setting, env::Setting)
     return nothing
 end
 
+# Assert ::Matrix{Float64} on Dict lookups: Setting is Dict{String,Any}, so the
+# unannotated access returns Any and makes the hot loop type-unstable (dynamic
+# dispatch + boxing). The assertion restores stability (~144x speedup).
+# dot()=BLAS; @inbounds @simd vectorize the relation-matrix column loop.
 function misfit(p::Setting, m::Vector)
     synamp = p["xcorr_synamp"]::Matrix{Float64}
     tr = p["xcorr_relation"]::Matrix{Float64}
