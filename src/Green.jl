@@ -306,6 +306,8 @@ function ttlib_readlocation(path::AbstractString, x::Real, y::Real, z::Real)
 end
 
 function load3dgreenlib(s, depth::Real, event, targetdir::AbstractString)
+    stag = s["network"] * "." * s["station"]
+    @info "  [$stag] reading 3D glib: $(abspath(s["green_modelpath"])), depth=$(depth)km"
     # (r, baz, _) = SeisTools.Geodesy.distance(s["meta_lat"], s["meta_lon"], event["latitude"], event["longitude"])
     r = SeisTools.Geodesy.distance(s["meta_lat"], s["meta_lon"], event["latitude"], event["longitude"])*0.001
     baz = SeisTools.Geodesy.azimuth(s["meta_lat"], s["meta_lon"], event["latitude"], event["longitude"])
@@ -576,6 +578,8 @@ end
 
 
 function load3dcompressedgreenlib(s, depth::Real, event, targetdir::AbstractString)
+    stag = s["network"] * "." * s["station"]
+    @info "  [$stag] reading 3D compressed glib: $(abspath(s["green_modelpath"])), depth=$(depth)km"
     # (r, baz, _) = SeisTools.Geodesy.distance(s["meta_lat"], s["meta_lon"], event["latitude"], event["longitude"])
     r = SeisTools.Geodesy.distance(s["meta_lat"], s["meta_lon"], event["latitude"], event["longitude"])*0.001
     baz = SeisTools.Geodesy.azimuth(s["meta_lat"], s["meta_lon"], event["latitude"], event["longitude"])
@@ -825,7 +829,9 @@ function greenfilename(station::Dict, env::Dict)
 end
 
 function calculategreenfun(station::Dict, env::Dict)
+    stag = station["network"] * "." * station["station"] * "." * station["component"]
     (gfpath, _) = greenfilename(station, env)
+    @info "[$stag] calculategreenfun: modeltype=$(station["green_modeltype"]), depth=$(env["algorithm"]["searchdepth"])km, output=$(gfpath)"
     if uppercase(station["green_modeltype"]) == "DWN"
         modelpath = normpath(env["dataroot"], "model", station["green_model"] * ".model")
         if !isfile(modelpath)
@@ -877,10 +883,9 @@ function load!(station::Dict, env::Dict; showinfo::Bool=false)
     @debug "load greenfun of station: $(station["network"]).$(station["station"])"
     (gfpath, gfname) = greenfilename(station, env)
     gfilename = joinpath(gfpath, gfname)
+    stag = station["network"] * "." * station["station"] * "." * station["component"]
     if !isfile(gfilename)
-        if showinfo
-            @info "Green function of $(station["network"]).$(station["station"]).$(station["component"]) not exist. Calculat now"
-        end
+        @info "[$stag] green function not cached, reading from glib: modeltype=$(station["green_modeltype"]), depth=$(env["algorithm"]["searchdepth"])km"
         calculategreenfun(station, env)
     end
     (gmeta, tg) = scangreenfile(gfilename)
@@ -976,10 +981,9 @@ end
 function calc(station::Dict, env::Dict; showinfo::Bool = false)
     (gfpath, gfname) = greenfilename(station, env)
     gfilename = joinpath(gfpath, gfname)
+    stag = station["network"] * "." * station["station"] * "." * station["component"]
     if !isfile(gfilename)
-        if showinfo
-            @info "Green function of $(station["network"]).$(station["station"]).$(station["component"]) not exist. Calculat now"
-        end
+        @info "[$stag] green function not cached, reading from glib: modeltype=$(station["green_modeltype"]), depth=$(env["algorithm"]["searchdepth"])km"
         calculategreenfun(station, env)
     end
     return nothing
