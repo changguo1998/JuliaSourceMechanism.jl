@@ -121,6 +121,7 @@ function loaddata!(env::Setting; showinfo::Bool=false)
         s["base_record"] = tw
         Green.load!(s, env; showinfo=showinfo)
         detrendandtaper!(s["base_record"])
+        s["_base_cached"] = true
         detrendandtaper!(s["green_fun"])
     end
     return nothing
@@ -130,16 +131,28 @@ end
 preprocess!(env::Setting, modules::Vector{Module}; showinfo::Bool=false)
 """
 function preprocess!(env::Setting, modules::Vector{Module}; showinfo::Bool=false)
-    for s in env["stations"]
-        t = SeisTools.SAC.read(normpath(env["dataroot"], "sac", s["meta_file"]))
-        trim_bt = s["base_trim"][1]
-        trim_et = s["base_trim"][2]
-        (sbt, tw, _) = SeisTools.DataProcess.cut(t.data, SeisTools.SAC.DateTime(t.hdr), trim_bt, trim_et,
-                                                 Millisecond(round(Int, t.hdr["delta"] * 1000)))
-        s["base_begintime"] = sbt
-        s["base_record"] = tw
+    Threads.@threads :dynamic for s in env["stations"]
+        stag = s["network"] * "." * s["station"] * "." * s["component"]
+        gfpath = normpath(env["dataroot"], "greenfun",
+                          @sprintf("%s-%.4f", s["green_model"], env["algorithm"]["searchdepth"]))
+        gffile = joinpath(gfpath, s["network"] * "." * s["station"] * "." * s["component"] * ".gf")
+        @info "[$stag] green function search: $(gffile), exists=$(isfile(gffile))"
+
+        # base_record (SAC read + cut + detrend) is depth-invariant; compute once and cache.
+        # Subsequent per-depth preprocess! calls reuse it (only Green.load!/green_fun depend on depth).
+        if !get(s, "_base_cached", false)
+            t = SeisTools.SAC.read(normpath(env["dataroot"], "sac", s["meta_file"]))
+            trim_bt = s["base_trim"][1]
+            trim_et = s["base_trim"][2]
+            (sbt, tw, _) = SeisTools.DataProcess.cut(t.data, SeisTools.SAC.DateTime(t.hdr), trim_bt, trim_et,
+                                                     Millisecond(round(Int, t.hdr["delta"] * 1000)))
+            s["base_begintime"] = sbt
+            s["base_record"] = tw
+            detrendandtaper!(s["base_record"])
+            s["_base_cached"] = true
+        end
         Green.load!(s, env; showinfo=showinfo)
-        detrendandtaper!(s["base_record"])
+        @info "[$stag] green function loaded: model=$(s["green_model"]), dt=$(s["green_dt"]), size=$(size(s["green_fun"]))"
         detrendandtaper!(s["green_fun"])
         # taper!(s["green_fun"])
         for p in s["phases"], m in modules

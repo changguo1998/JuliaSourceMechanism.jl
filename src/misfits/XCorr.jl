@@ -87,17 +87,13 @@ function preprocess!(phase::Setting, station::Setting, env::Setting)
 end
 
 function misfit(p::Setting, m::Vector)
-    amp = 0.0
-    for j = 1:6, i = 1:6
-        amp += p["xcorr_synamp"][i, j] * m[i] * m[j]
-    end
-    amp = sqrt(amp)
+    synamp = p["xcorr_synamp"]::Matrix{Float64}
+    tr = p["xcorr_relation"]::Matrix{Float64}
+    amp = sqrt(max(0.0, dot(m, synamp, m)))
     maxv = 0.0
-    tv = 0.0
-    tr = deepcopy(p["xcorr_relation"])
-    for j in axes(tr, 2)
+    @inbounds for j in axes(tr, 2)
         tv = 0.0
-        for i = 1:6
+        @inbounds @simd for i = 1:6
             tv += tr[i, j] * m[i]
         end
         if tv > maxv
@@ -108,18 +104,14 @@ function misfit(p::Setting, m::Vector)
 end
 
 function detail(p::Setting, m::Vector)
-    amp = 0.0
-    for j = 1:6, i = 1:6
-        amp += p["xcorr_synamp"][i, j] * m[i] * m[j]
-    end
-    amp = sqrt(amp)
+    synamp = p["xcorr_synamp"]::Matrix{Float64}
+    tr = p["xcorr_relation"]::Matrix{Float64}
+    amp = sqrt(max(0.0, dot(m, synamp, m)))
     maxv = 0.0
-    tv = 0.0
     iv = 0
-    tr = deepcopy(p["xcorr_relation"])
-    for j in axes(tr, 2)
+    @inbounds for j in axes(tr, 2)
         tv = 0.0
-        for i = 1:6
+        @inbounds @simd for i = 1:6
             tv += tr[i, j] * m[i]
         end
         if tv > maxv
@@ -127,7 +119,7 @@ function detail(p::Setting, m::Vector)
             iv = j
         end
     end
-    n = size(p["xcorr_relation"], 2)
+    n = size(tr, 2)
     n = round(Int, (n + 1) / 2)
     return (iv - n) * p["xcorr_dt"]
 end

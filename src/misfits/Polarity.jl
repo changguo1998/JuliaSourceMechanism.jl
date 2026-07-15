@@ -51,15 +51,17 @@ function msign(x::Float64)
 end
 
 function misfit(phase::Setting, m::Vector)
-    if isnan(phase["polarity_obs"])
+    obs = Float64(phase["polarity_obs"])
+    if isnan(obs)
         return NaN
     end
+    syn = phase["polarity_syn"]::NTuple{6,Float64}
     t = 0.0
-    for i = 1:6
-        t += phase["polarity_syn"][i] * m[i]
+    @inbounds @simd for i = 1:6
+        t += syn[i] * m[i]
     end
     t = msign(t)
-    if t == phase["polarity_obs"] || iszero(phase["polarity_obs"])
+    if t == obs || iszero(obs)
         return 0.0
     else
         return 1.0
