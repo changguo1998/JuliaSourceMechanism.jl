@@ -138,7 +138,7 @@ function preprocess!(env::Setting, modules::Vector{Module}; showinfo::Bool=false
     Threads.@threads :dynamic for s in env["stations"]
         stag = s["network"] * "." * s["station"] * "." * s["component"]
         gfpath = normpath(env["dataroot"], "greenfun",
-                          @sprintf("%s-%.4f", s["green_model"], env["algorithm"]["searchdepth"]))
+                          Green.greendirname(s["green_model"], env))
         gffile = joinpath(gfpath, s["network"] * "." * s["station"] * "." * s["component"] * ".gf")
         @info "[$stag] green function search: $(gffile), exists=$(isfile(gffile))"
 

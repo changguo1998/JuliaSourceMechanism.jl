@@ -862,10 +862,23 @@ function _conv_freqdomain(u::Matrix, V::Vector)
     return w
 end
 
+# Cache directory name for Green's functions.
+# The event latitude and longitude are part of the name, so Green's functions
+# computed for one epicentre are never reused for another one.
+function greendirname(modelname::AbstractString, env::Dict)
+    ev = env["event"]
+    return @sprintf(
+        "%s-%.4f_%.4f-%.4f",
+        modelname,
+        ev["latitude"],
+        ev["longitude"],
+        env["algorithm"]["searchdepth"]
+    )
+end
+
 function greenfilename(station::Dict, env::Dict)
     gfpath = normpath(env["dataroot"], "greenfun",
-                      @sprintf("%s-%.4f",
-                               station["green_model"], env["algorithm"]["searchdepth"]))
+                      greendirname(station["green_model"], env))
     gfname = station["network"] * "." * station["station"] * "." * station["component"] * ".gf"
     return (gfpath, gfname)
 end
