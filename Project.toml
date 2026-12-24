@@ -21,4 +21,4 @@ TOML = "fa267f1f-6049-4f14-aa54-33bafae1ed76"
 [compat]
 DWN = "0.1.0"
 SeisTools = "0.2.2"
-SeismicRayTrace = "0.1.0"
+SeismicRayTrace = "0.1, 1"
