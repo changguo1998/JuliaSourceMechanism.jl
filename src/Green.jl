@@ -934,6 +934,12 @@ load(station::Dict, env::Dict) -> g
 
 load Green function
 """
+function _integrate_to_displacement!(g::AbstractMatrix{<:Real}, dt::Real)
+    cumsum!(g, g; dims = 1)
+    g .*= Float64(dt)
+    return g
+end
+
 function load!(station::Dict, env::Dict; showinfo::Bool = false)
     @debug "load greenfun of station: $(station["network"]).$(station["station"])"
     (gfpath, gfname) = greenfilename(station, env)
@@ -996,6 +1002,12 @@ function load!(station::Dict, env::Dict; showinfo::Bool = false)
         end
         ifft!(G)
         g = real.(G)
+        if station["green_model"] == "cvm2"
+            if haskey(station, "meta_idep") && station["meta_idep"] != "IDISP"
+                error("refuse to integrate cvm2 Green function for $stag: meta_idep=$(station["meta_idep"]) is not IDISP")
+            end
+            _integrate_to_displacement!(g, gmeta["dt"])
+        end
     elseif uppercase(station["green_modeltype"]) == "2D"
         (s1, _) = sourcetimefunction_v(npts, nfreq, gmeta["dt"]*npts, station["green_tsource"],
                                        -2*station["green_tsource"], 1.0)
