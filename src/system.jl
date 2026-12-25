@@ -22,8 +22,7 @@ function parsesac(dirname::AbstractString)
         metas[i]["meta_lat"] = h["stla"]
         metas[i]["meta_el"] = h["stel"]
         metas[i]["meta_dt"] = h["delta"]
-        metas[i]["meta_btime"] = DateTime(h["nzyear"], 1, 1, h["nzhour"], h["nzmin"], h["nzsec"], h["nzmsec"]) +
-                                 Day(h["nzjday"] - 1)
+        metas[i]["meta_btime"] = _sac_start(h)
         metas[i]["meta_file"] = fs[i]
     end
     return metas

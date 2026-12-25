@@ -102,6 +102,9 @@ function calcgreen!(env::Setting; showinfo::Bool=false)
     return nothing
 end
 
+# SAC b is the first sample offset from the header reference time.
+_sac_start(h) = SeisTools.SAC.DateTime(h) + Millisecond(round(Int, 1000.0 * h["b"]))
+
 function loaddata!(env::Setting; showinfo::Bool=false)
     for s in env["stations"]
         # (dist, az, _) = SeisTools.Geodesy.distance(env["event"]["latitude"], env["event"]["longitude"], s["meta_lat"],
@@ -115,7 +118,7 @@ function loaddata!(env::Setting; showinfo::Bool=false)
         t = SeisTools.SAC.read(normpath(env["dataroot"], "sac", s["meta_file"]))
         trim_bt = s["base_trim"][1]
         trim_et = s["base_trim"][2]
-        (sbt, tw, _) = SeisTools.DataProcess.cut(t.data, SeisTools.SAC.DateTime(t.hdr), trim_bt, trim_et,
+        (sbt, tw, _) = SeisTools.DataProcess.cut(t.data, _sac_start(t.hdr), trim_bt, trim_et,
                                                  Millisecond(round(Int, t.hdr["delta"] * 1000)))
         s["base_begintime"] = sbt
         s["base_record"] = tw
@@ -148,7 +151,7 @@ function preprocess!(env::Setting, modules::Vector{Module}; showinfo::Bool=false
             t = SeisTools.SAC.read(normpath(env["dataroot"], "sac", s["meta_file"]))
             trim_bt = s["base_trim"][1]
             trim_et = s["base_trim"][2]
-            (sbt, tw, _) = SeisTools.DataProcess.cut(t.data, SeisTools.SAC.DateTime(t.hdr), trim_bt, trim_et,
+            (sbt, tw, _) = SeisTools.DataProcess.cut(t.data, _sac_start(t.hdr), trim_bt, trim_et,
                                                      Millisecond(round(Int, t.hdr["delta"] * 1000)))
             s["base_begintime"] = sbt
             s["base_record"] = tw
