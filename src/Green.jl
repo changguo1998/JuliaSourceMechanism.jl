@@ -513,8 +513,10 @@ function cglib_readtrace(io::IO, ix::Integer, iy::Integer, iz::Integer,
     encoded = zeros(UInt8, cbyte)
     read!(io, encoded)
 
-    tracedatasize = [nt-nzero, 6, 3]
-    idata = 1
+    nt_active = nt - nzero
+    it_rel = 1
+    im = 1
+    ic = 1
     ibyte = 0
     ibit = 8
     inode = nnode
@@ -526,10 +528,9 @@ function cglib_readtrace(io::IO, ix::Integer, iy::Integer, iz::Integer,
         end
         inode = iszero(encoded[ibyte] & cglib_bitorflag[ibit]) ? leftnodes[inode] : rightnodes[inode]
         if iszero(leftnodes[inode])
-            # println(idata)
-            (it, im, ic) = _cglib_lin2cart(idata, tracedatasize)
-            it += nzero
-            pretype = (leafv[inode] >> (bit_exp+bit_sig)) & 0b11
+            it = it_rel + nzero
+            lv = leafv[inode]
+            pretype = (lv >> (bit_exp + bit_sig)) & 0b11
             if it == 1
                 hp = 0.0
             elseif it == 2
@@ -539,9 +540,18 @@ function cglib_readtrace(io::IO, ix::Integer, iy::Integer, iz::Integer,
             else
                 hp = cglib_predict(decoded[it-3, im, ic], decoded[it-2, im, ic], decoded[it-1, im, ic], pretype)
             end
-            # decoded[it, im, ic] =  hp + dr * leafv[inode] - shiftval
-            decoded[it, im, ic] = hp + cglib_decodenum(leafv[inode], expmask, bit_sig, sigmask, expshift)*Float64(amp)
-            idata += 1
+            decoded[it, im, ic] = Float32(
+                hp + cglib_decodenum(lv, expmask, bit_sig, sigmask, expshift) * Float64(amp),
+            )
+            it_rel += 1
+            if it_rel > nt_active
+                it_rel = 1
+                im += 1
+                if im > 6
+                    im = 1
+                    ic += 1
+                end
+            end
             inode = nnode
         end
         if ibyte == cbyte && ibit == cbits
@@ -551,71 +561,94 @@ function cglib_readtrace(io::IO, ix::Integer, iy::Integer, iz::Integer,
     return (tp, ts, decoded)
 end
 
+const _CGLIB_HEAD_LOCK = ReentrantLock()
+const _CGLIB_HEAD_CACHE = Dict{String,Any}()
+
+function _cached_cglib_readhead(filename::AbstractString)
+    key = abspath(filename)
+    lock(_CGLIB_HEAD_LOCK) do
+        return get!(_CGLIB_HEAD_CACHE, key) do
+            open(cglib_readhead, key)
+        end
+    end
+end
+
+function _clear_cglib_head_cache!(filename::Union{AbstractString,Nothing} = nothing)
+    lock(_CGLIB_HEAD_LOCK) do
+        if filename === nothing
+            empty!(_CGLIB_HEAD_CACHE)
+        else
+            pop!(_CGLIB_HEAD_CACHE, abspath(filename), nothing)
+        end
+    end
+    return nothing
+end
+
 """
 cglib_readlocation(filename, x, y, z) -> (stf, dt, tp, ts, g)
 """
 function cglib_readlocation(filename::AbstractString, x::Real, y::Real, z::Real)
-    io = open(filename)
     (nx, ny, nz, x0, y0, z0, dx, dy, dz, nt, dt, stf, grid,
      bit_exp, expmask, expshift, bit_sig, sigmask, btype,
-     nleaf, leafv, nnode, leftnodes, rightnodes) = cglib_readhead(io)
-    if (x > (x0+(nx-1)*dx)) || (x < x0) ||
-       (y > (y0+(ny-1)*dy)) || (y < y0) ||
-       (z > (z0+(nz-1)*dz)) || (z < z0)
-        error("Locaion out of range, require x($(x0),$(x0+(nx-1)*dx)), y($(y0),$(y0+(ny-1)*dy)), \
-             z($(z0),$(z0+(nz-1)*dz)), current is x:$x, y:$y, z:$z")
+     nleaf, leafv, nnode, leftnodes, rightnodes) = _cached_cglib_readhead(filename)
+    return open(filename) do io
+        if (x > (x0+(nx-1)*dx)) || (x < x0) ||
+           (y > (y0+(ny-1)*dy)) || (y < y0) ||
+           (z > (z0+(nz-1)*dz)) || (z < z0)
+            error("Locaion out of range, require x($(x0),$(x0+(nx-1)*dx)), y($(y0),$(y0+(ny-1)*dy)), \
+                 z($(z0),$(z0+(nz-1)*dz)), current is x:$x, y:$y, z:$z")
+        end
+        xp = floor(Int, (x - x0) / dx) + 1
+        yp = floor(Int, (y - y0) / dy) + 1
+        zp = floor(Int, (z - z0) / dz) + 1
+        if xp == nx
+            xp = nx-1
+        end
+        if yp == ny
+            yp = ny-1
+        end
+        if zp == nz
+            zp = nz - 1
+        end
+        h = (x - x0) / dx - xp + 1.0
+        k = (y - y0) / dy - yp + 1.0
+        l = (z - z0) / dz - zp + 1.0
+        parp = (nt, grid, nnode, leftnodes, rightnodes, leafv, bit_exp, expmask, expshift, bit_sig, sigmask)
+        w = zeros(Float32, nt, 6, 3)
+        gt1 = cglib_readtrace(io, xp, yp, zp, parp...)
+        gt2 = cglib_readtrace(io, xp+1, yp, zp, parp...)
+        gt3 = cglib_readtrace(io, xp, yp+1, zp, parp...)
+        gt4 = cglib_readtrace(io, xp+1, yp+1, zp, parp...)
+        gt5 = cglib_readtrace(io, xp, yp, zp+1, parp...)
+        gt6 = cglib_readtrace(io, xp+1, yp, zp+1, parp...)
+        gt7 = cglib_readtrace(io, xp, yp+1, zp+1, parp...)
+        gt8 = cglib_readtrace(io, xp+1, yp+1, zp+1, parp...)
+        w .+= gt1[3] .* ((1.0-h) * (1.0-k) * (1.0-l))
+        w .+= gt2[3] .* (h * (1.0-k) * (1.0-l))
+        w .+= gt3[3] .* ((1.0-h) * k * (1.0-l))
+        w .+= gt4[3] .* (h * k * (1.0-l))
+        w .+= gt5[3] .* ((1.0-h) * (1.0-k) * l)
+        w .+= gt6[3] .* (h * (1.0-k) * l)
+        w .+= gt7[3] .* ((1.0-h) * k * l)
+        w .+= gt8[3] .* (h * k * l)
+        tp = gt1[1] * ((1.0-h) * (1.0-k) * (1.0-l)) +
+             gt2[1] * (h * (1.0-k) * (1.0-l)) +
+             gt3[1] * ((1.0-h) * k * (1.0-l)) +
+             gt4[1] * (h * k * (1.0-l)) +
+             gt5[1] * ((1.0-h) * (1.0-k) * l) +
+             gt6[1] * (h * (1.0-k) * l) +
+             gt7[1] * ((1.0-h) * k * l) +
+             gt8[1] * (h * k * l)
+        ts = gt1[2] * ((1.0-h) * (1.0-k) * (1.0-l)) +
+             gt2[2] * (h * (1.0-k) * (1.0-l)) +
+             gt3[2] * ((1.0-h) * k * (1.0-l)) +
+             gt4[2] * (h * k * (1.0-l)) +
+             gt5[2] * ((1.0-h) * (1.0-k) * l) +
+             gt6[2] * (h * (1.0-k) * l) +
+             gt7[2] * ((1.0-h) * k * l) +
+             gt8[2] * (h * k * l)
+        (stf, dt, tp, ts, w)
     end
-    xp = floor(Int, (x - x0) / dx) + 1
-    yp = floor(Int, (y - y0) / dy) + 1
-    zp = floor(Int, (z - z0) / dz) + 1
-    if xp == nx
-        xp = nx-1
-    end
-    if yp == ny
-        yp = ny-1
-    end
-    if zp == nz
-        zp = nz - 1
-    end
-    h = (x - x0) / dx - xp + 1.0
-    k = (y - y0) / dy - yp + 1.0
-    l = (z - z0) / dz - zp + 1.0
-    parp = (nt, grid, nnode, leftnodes, rightnodes, leafv, bit_exp, expmask, expshift, bit_sig, sigmask)
-    w = zeros(Float32, nt, 6, 3)
-    gt1 = cglib_readtrace(io, xp, yp, zp, parp...)
-    gt2 = cglib_readtrace(io, xp+1, yp, zp, parp...)
-    gt3 = cglib_readtrace(io, xp, yp+1, zp, parp...)
-    gt4 = cglib_readtrace(io, xp+1, yp+1, zp, parp...)
-    gt5 = cglib_readtrace(io, xp, yp, zp+1, parp...)
-    gt6 = cglib_readtrace(io, xp+1, yp, zp+1, parp...)
-    gt7 = cglib_readtrace(io, xp, yp+1, zp+1, parp...)
-    gt8 = cglib_readtrace(io, xp+1, yp+1, zp+1, parp...)
-    w .+= gt1[3] .* ((1.0-h) * (1.0-k) * (1.0-l))
-    w .+= gt2[3] .* (h * (1.0-k) * (1.0-l))
-    w .+= gt3[3] .* ((1.0-h) * k * (1.0-l))
-    w .+= gt4[3] .* (h * k * (1.0-l))
-    w .+= gt5[3] .* ((1.0-h) * (1.0-k) * l)
-    w .+= gt6[3] .* (h * (1.0-k) * l)
-    w .+= gt7[3] .* ((1.0-h) * k * l)
-    w .+= gt8[3] .* (h * k * l)
-    tp = gt1[1] * ((1.0-h) * (1.0-k) * (1.0-l)) +
-         gt2[1] * (h * (1.0-k) * (1.0-l)) +
-         gt3[1] * ((1.0-h) * k * (1.0-l)) +
-         gt4[1] * (h * k * (1.0-l)) +
-         gt5[1] * ((1.0-h) * (1.0-k) * l) +
-         gt6[1] * (h * (1.0-k) * l) +
-         gt7[1] * ((1.0-h) * k * l) +
-         gt8[1] * (h * k * l)
-    ts = gt1[2] * ((1.0-h) * (1.0-k) * (1.0-l)) +
-         gt2[2] * (h * (1.0-k) * (1.0-l)) +
-         gt3[2] * ((1.0-h) * k * (1.0-l)) +
-         gt4[2] * (h * k * (1.0-l)) +
-         gt5[2] * ((1.0-h) * (1.0-k) * l) +
-         gt6[2] * (h * (1.0-k) * l) +
-         gt7[2] * ((1.0-h) * k * l) +
-         gt8[2] * (h * k * l)
-    close(io)
-    return (stf, dt, tp, ts, w)
 end
 
 function load3dcompressedgreenlib(s, depth::Real, event, targetdir::AbstractString)
@@ -790,29 +823,80 @@ function mat2line(x::AbstractMatrix, intp::AbstractString)
     end
 end
 
+const _META_TYPE_MAP = Dict{SubString{String},DataType}(
+    "Float64" => Float64,
+    "Float32" => Float32,
+    "Int64" => Int64,
+    "Int32" => Int32,
+    "Int" => Int,
+)
+
 function scangreenfile(path::AbstractString)
     meta = Dict{String,Any}()
-    for l in filter(v -> contains(v, "#"), readlines(path))
-        sl = split(l, " "; keepempty = false)
-        k = String(sl[2])
-        t = eval(Meta.parse(sl[3]))
-        if k == "layer"
-            k = "model"
-            if "model" in keys(meta)
-                v = vcat(meta["model"], permutedims(parse.(Float64, sl[3:end])))
-            else
-                v = permutedims(parse.(Float64, sl[3:end]))
+    buf = read(path)
+    n = length(buf)
+    pos = 1
+    while pos <= n && buf[pos] == UInt8(35)
+        eol = findnext(==(UInt8(10)), buf, pos)
+        eol = isnothing(eol) ? n + 1 : eol
+        line_end = (eol > pos && buf[eol-1] == UInt8(13)) ? eol - 2 : eol - 1
+        line = String(buf[pos:line_end])
+        sl = split(line, ' '; keepempty = false)
+        if length(sl) >= 2
+            k = String(sl[2])
+            if k == "layer"
+                row = permutedims(parse.(Float64, sl[3:end]))
+                meta["model"] =
+                    haskey(meta, "model") ? vcat(meta["model"], row) : row
+            elseif k == "model"
+                meta["model"] = zeros(0, 6)
+            elseif length(sl) >= 4
+                T = get(_META_TYPE_MAP, sl[3], String)
+                meta[k] = T <: Real ? parse(T, sl[4]) : String(join(sl[4:end], ' '))
             end
-        elseif k == "model"
-            v = zeros(0, 6)
-        elseif t <: Real
-            v = parse(t, sl[4])
-        else
-            v = String(join(sl[4:end], ' '))
         end
-        meta[k] = v
+        pos = eol + 1
     end
-    greendata = readdlm(path, ','; comments = true)
+
+    s = String(buf)
+    cu = codeunits(s)
+    nrows = 0
+    ncols = 0
+    p_scan = pos
+    while p_scan <= n
+        eol = findnext(==(UInt8(10)), cu, p_scan)
+        eol = isnothing(eol) ? n + 1 : eol
+        line_end = (eol > p_scan && cu[eol-1] == UInt8(13)) ? eol - 2 : eol - 1
+        if line_end >= p_scan && cu[p_scan] != UInt8(35)
+            nrows += 1
+            if ncols == 0
+                ncols = 1
+                @inbounds for idx = p_scan:line_end
+                    cu[idx] == UInt8(44) && (ncols += 1)
+                end
+            end
+        end
+        p_scan = eol + 1
+    end
+
+    greendata = Matrix{Float64}(undef, nrows, ncols)
+    r = 0
+    @inbounds while pos <= n
+        eol = findnext(==(UInt8(10)), cu, pos)
+        eol = isnothing(eol) ? n + 1 : eol
+        line_end = (eol > pos && cu[eol-1] == UInt8(13)) ? eol - 2 : eol - 1
+        if line_end >= pos && cu[pos] != UInt8(35)
+            r += 1
+            p = pos
+            for c = 1:ncols
+                comma = c < ncols ? findnext(==(UInt8(44)), cu, p) : nothing
+                c_end = isnothing(comma) || comma > line_end + 1 ? line_end : comma - 1
+                greendata[r, c] = parse(Float64, SubString(s, p, c_end))
+                p = c_end + 2
+            end
+        end
+        pos = eol + 1
+    end
     return (meta, greendata)
 end
 
@@ -940,6 +1024,112 @@ function _integrate_to_displacement!(g::AbstractMatrix{<:Real}, dt::Real)
     return g
 end
 
+const _STF_KERNEL_LOCK = ReentrantLock()
+const _STF_KERNEL_CACHE =
+    Dict{NTuple{4,Float64},Tuple{Vector{ComplexF64},Float64}}()
+const _DECONV_PLAN_LOCK = ReentrantLock()
+const _DECONV_PLANS = Dict{Tuple{Int,Int},Tuple{Any,Any}}()
+
+function _get_stf_kernel(
+    npts::Int,
+    dt::Float64,
+    tsource::Float64,
+    risetime::Float64,
+)
+    key = (Float64(npts), dt, tsource, risetime)
+    lock(_STF_KERNEL_LOCK) do
+        return get!(_STF_KERNEL_CACHE, key) do
+            nfreq = round(Int, npts / 2)
+            (s1, _) = sourcetimefunction_v(
+                npts,
+                nfreq,
+                dt * npts,
+                tsource,
+                -2 * tsource,
+                1.0,
+            )
+            stf_area = dt * sum(s1)
+            S1 = fft(s1)
+            s2 = gauss.((0.0:(npts-1)) .* dt, risetime)
+            S2 = fft(s2)
+            F = S1 .* conj.(S2) ./ max.(1e-5, abs2.(S2))
+            return (F[1:(div(npts, 2)+1)], stf_area)
+        end
+    end
+end
+
+function _get_deconv_plans(npts::Int, ncols::Int)
+    key = (npts, ncols)
+    lock(_DECONV_PLAN_LOCK) do
+        return get!(_DECONV_PLANS, key) do
+            proto = Matrix{Float64}(undef, npts, ncols)
+            pr = plan_rfft(proto, 1)
+            proto_c = Matrix{ComplexF64}(undef, div(npts, 2)+1, ncols)
+            pir = plan_irfft(proto_c, npts, 1)
+            return (pr, pir)
+        end
+    end
+end
+
+function _deconv_green!(
+    tg::Matrix{Float64},
+    dt::Float64,
+    tsource::Float64,
+    risetime::Float64,
+)
+    npts, ncols = size(tg)
+    (Fr, stf_area) = _get_stf_kernel(npts, dt, tsource, risetime)
+    (pr, pir) = _get_deconv_plans(npts, ncols)
+    SeisTools.DataProcess.taper!(tg)
+    G = pr * tg
+    G .*= Fr
+    g = pir * G
+    return (g, stf_area)
+end
+
+function _copy_equal_sampled_green!(
+    wr::Matrix{Float64},
+    g::Matrix{Float64},
+    shift::Int,
+    npts::Int,
+)
+    if iseven(npts)
+        signs = [isodd(n) ? -1.0 : 1.0 for n = 1:npts]
+        for i = 1:6
+            nyq = 0.0
+            @inbounds for n = 1:npts
+                nyq += signs[n] * g[n, i]
+            end
+            nyq /= npts
+            @inbounds for n = 1:npts
+                wr[shift+n, i] = g[n, i] - nyq * signs[n]
+            end
+        end
+    elseif npts > 1
+        m = div(npts, 2)
+        cosv = [cos(2π * m * (n - 1) / npts) for n = 1:npts]
+        sinv = [sin(2π * m * (n - 1) / npts) for n = 1:npts]
+        for i = 1:6
+            ca = 0.0
+            sa = 0.0
+            @inbounds for n = 1:npts
+                ca += cosv[n] * g[n, i]
+                sa += sinv[n] * g[n, i]
+            end
+            ca *= 2 / npts
+            sa *= 2 / npts
+            @inbounds for n = 1:npts
+                wr[shift+n, i] = g[n, i] - ca * cosv[n] - sa * sinv[n]
+            end
+        end
+    else
+        for i = 1:6
+            wr[shift+1, i] = g[1, i]
+        end
+    end
+    return nothing
+end
+
 function load!(station::Dict, env::Dict; showinfo::Bool = false)
     @debug "load greenfun of station: $(station["network"]).$(station["station"])"
     (gfpath, gfname) = greenfilename(station, env)
@@ -967,77 +1157,29 @@ function load!(station::Dict, env::Dict; showinfo::Bool = false)
             gmeta["risetime"] = source.risetime
         end
     end
+    mtype_up = uppercase(station["green_modeltype"])
     if gmeta["type"] == "DWN"
         (stf, _) = sourcetimefunction_v(npts, nfreq, gmeta["dt"] * npts, station["green_tsource"],
                                         -2 * station["green_tsource"], 1.0)
         station["green_stf_area"] = gmeta["dt"] * sum(stf)
         g = zeros(size(tg))
         SeisTools.DataProcess.conv_f!(g, tg, stf)
-    elseif uppercase(station["green_modeltype"]) == "3D"
-        # (s1, _) = sourcetimefunction_v(npts, nfreq, gmeta["dt"]*npts, station["green_tsource"], -2*station["green_tsource"], 1.0)
-        # S1 = fft(s1)
-        # s2 = gauss.((0.0:npts-1).*gmeta["dt"], gmeta["risetime"])
-        # S2 = fft(s2)
-        # F = S1 .* conj.(S2) ./ max.(1e-5, abs2.(S2))
-        # SeisTools.DataProcess.taper!(tg)
-        # G = fft(tg)
-        # for c in eachcol(G)
-        #     c .*= F
-        # end
-        # ifft!(G)
-        # g = real.(G)
+    elseif mtype_up == "3D"
         g = tg
-    elseif uppercase(station["green_modeltype"]) == "3D_COMPRESSED"
-        (s1, _) = sourcetimefunction_v(npts, nfreq, gmeta["dt"]*npts, station["green_tsource"],
-                                       -2*station["green_tsource"], 1.0)
-        station["green_stf_area"] = gmeta["dt"] * sum(s1)
-        S1 = fft(s1)
-        s2 = gauss.((0.0:(npts-1)) .* gmeta["dt"], gmeta["risetime"])
-        S2 = fft(s2)
-        F = S1 .* conj.(S2) ./ max.(1e-5, abs2.(S2))
-        SeisTools.DataProcess.taper!(tg)
-        G = fft(tg)
-        for c in eachcol(G)
-            c .*= F
-        end
-        ifft!(G)
-        g = real.(G)
-        if station["green_model"] == "cvm2"
+    elseif mtype_up in ("3D_COMPRESSED", "2D", "2D_COMPRESSED")
+        (g, stf_area) = _deconv_green!(
+            tg,
+            Float64(gmeta["dt"]),
+            Float64(station["green_tsource"]),
+            Float64(gmeta["risetime"]),
+        )
+        station["green_stf_area"] = stf_area
+        if mtype_up == "3D_COMPRESSED" && station["green_model"] == "cvm2"
             if haskey(station, "meta_idep") && station["meta_idep"] != "IDISP"
                 error("refuse to integrate cvm2 Green function for $stag: meta_idep=$(station["meta_idep"]) is not IDISP")
             end
             _integrate_to_displacement!(g, gmeta["dt"])
         end
-    elseif uppercase(station["green_modeltype"]) == "2D"
-        (s1, _) = sourcetimefunction_v(npts, nfreq, gmeta["dt"]*npts, station["green_tsource"],
-                                       -2*station["green_tsource"], 1.0)
-        station["green_stf_area"] = gmeta["dt"] * sum(s1)
-        S1 = fft(s1)
-        s2 = gauss.((0.0:(npts-1)) .* gmeta["dt"], gmeta["risetime"])
-        S2 = fft(s2)
-        F = S1 .* conj.(S2) ./ max.(1e-5, abs2.(S2))
-        SeisTools.DataProcess.taper!(tg)
-        G = fft(tg)
-        for c in eachcol(G)
-            c .*= F
-        end
-        ifft!(G)
-        g = real.(G)
-    elseif uppercase(station["green_modeltype"]) == "2D_COMPRESSED"
-        (s1, _) = sourcetimefunction_v(npts, nfreq, gmeta["dt"]*npts, station["green_tsource"],
-                                       -2*station["green_tsource"], 1.0)
-        station["green_stf_area"] = gmeta["dt"] * sum(s1)
-        S1 = fft(s1)
-        s2 = gauss.((0.0:(npts-1)) .* gmeta["dt"], gmeta["risetime"])
-        S2 = fft(s2)
-        F = S1 .* conj.(S2) ./ max.(1e-5, abs2.(S2))
-        SeisTools.DataProcess.taper!(tg)
-        G = fft(tg)
-        for c in eachcol(G)
-            c .*= F
-        end
-        ifft!(G)
-        g = real.(G)
     end
     shift = round(Int,
                   Millisecond(env["event"]["origintime"] - station["base_trim"][1]) /
@@ -1057,12 +1199,39 @@ function load!(station::Dict, env::Dict; showinfo::Bool = false)
         error("Station: " * station["network"] * "." * station["station"] * " length of Green function too short")
     end
     wr = zeros(NPTS, 6)
-    for i = 1:6
-        # _resample!(@view(wr[shift+1:shift+Nresample, i]), g[:, i])
-        SeisTools.DataProcess.resample!(@view(wr[max(1, shift+1):(shift+Nresample), i]), g[1:Gnpts, i])
+    if shift >= 0 && Nresample == Gnpts && (shift + Nresample) <= NPTS
+        _copy_equal_sampled_green!(wr, g, shift, Gnpts)
+    else
+        for i = 1:6
+            SeisTools.DataProcess.resample!(@view(wr[max(1, shift+1):(shift+Nresample), i]), g[1:Gnpts, i])
+        end
     end
     station["green_fun"] = wr
     station["green_dt"] = gmeta["dt"]
+    if haskey(station, "base_begintime") && haskey(station, "phases")
+        ot = Millisecond(env["event"]["origintime"] - station["base_begintime"]).value * 1e-3
+        tp_val = NaN
+        if haskey(gmeta, "tp")
+            raw_tp = gmeta["tp"]
+            if raw_tp isa Real && isfinite(Float64(raw_tp))
+                tp_val = Float64(raw_tp)
+            end
+        end
+        ts_val = NaN
+        if haskey(gmeta, "ts")
+            raw_ts = gmeta["ts"]
+            if raw_ts isa Real && isfinite(Float64(raw_ts))
+                ts_val = Float64(raw_ts)
+            end
+        end
+        for p in station["phases"]
+            if p["type"] == "P"
+                p["tt"] = isfinite(tp_val) ? tp_val + ot : NaN
+            elseif p["type"] == "S"
+                p["tt"] = isfinite(ts_val) ? ts_val + ot : NaN
+            end
+        end
+    end
     return nothing
 end
 

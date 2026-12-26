@@ -24,10 +24,14 @@ function preprocess!(phase::Setting, station::Setting, env::Setting)
     if phase["type"] != "P"
         return nothing
     end
-    g = deepcopy(station["green_fun"])
+    tt_raw = get(phase, "tt", NaN)
+    (tt_raw isa Real && isfinite(tt_raw)) ||
+        throw(ArgumentError("Polarity P phase has missing or non-finite tt"))
+    tt = Float64(tt_raw)
+    g = station["green_fun"]
     o = station["base_begintime"]
-    (_, g_trim, _) = cut(g, o, o + Millisecond(round(Int, (phase["tt"] + phase["polarity_trim"][1]) * 1e3)),
-                         o + Millisecond(round(Int, (phase["tt"] + phase["polarity_trim"][2]) * 1e3)),
+    (_, g_trim, _) = cut(g, o, o + Millisecond(round(Int, (tt + phase["polarity_trim"][1]) * 1e3)),
+                         o + Millisecond(round(Int, (tt + phase["polarity_trim"][2]) * 1e3)),
                          Millisecond(round(Int, station["green_dt"] * 1e3)))
     tvec = zeros(6)
     for j = 1:6
